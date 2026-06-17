@@ -1,0 +1,1250 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Robô Aventura — Jogo de Plataforma</title>
+<style>
+  /* ===========================================================
+     ESTILO DA PÁGINA
+     Centraliza o canvas na tela e dá um visual de "arcade".
+     =========================================================== */
+  html, body {
+    margin: 0;
+    padding: 0;
+    height: 100%;
+    background: #1a1030; /* fundo escuro atrás do jogo */
+    color: #fff;
+    font-family: "Segoe UI", Arial, sans-serif;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    user-select: none;             /* evita selecionar texto ao clicar */
+    -webkit-user-select: none;
+  }
+  h1 {
+    margin: 10px 0 6px;
+    font-size: 20px;
+    letter-spacing: 2px;
+    color: #7ee3ff;
+    text-shadow: 0 0 8px rgba(126,227,255,0.6);
+  }
+  /* O canvas tem uma resolução interna fixa (900x500) e é escalado por CSS
+     para caber bonito na tela mantendo a proporção. */
+  #jogo {
+    background: #000;
+    border: 3px solid #3a2f66;
+    border-radius: 8px;
+    box-shadow: 0 8px 40px rgba(0,0,0,0.6);
+    image-rendering: pixelated;    /* mantém pixels nítidos ao escalar */
+    width: min(95vw, 900px);
+    height: auto;
+    aspect-ratio: 9 / 5;
+    touch-action: none;
+  }
+  .dica {
+    margin-top: 8px;
+    font-size: 13px;
+    color: #b3a9d9;
+  }
+  .dica b { color: #ffd34d; }
+</style>
+</head>
+<body>
+  <h1>★ ROBÔ AVENTURA ★</h1>
+  <!-- O jogo inteiro é desenhado dentro deste canvas -->
+  <canvas id="jogo" width="900" height="500"></canvas>
+  <p class="dica">Mover: <b>← →</b> ou <b>A / D</b> &nbsp;•&nbsp; Pular: <b>Espaço</b>, <b>↑</b> ou <b>W</b> &nbsp;•&nbsp; Começar/Reiniciar: <b>Enter</b> &nbsp;•&nbsp; Som: <b>M</b></p>
+
+<script>
+"use strict";
+/* ===================================================================
+   ROBÔ AVENTURA — Jogo de plataforma 2D estilo clássico
+   -------------------------------------------------------------------
+   Tudo é feito com HTML5 Canvas + JavaScript puro (sem bibliotecas).
+   O código está dividido em blocos bem comentados em português:
+
+     1) Configuração e constantes (física, tamanhos, cores)
+     2) Sistema de entrada (teclado)
+     3) Áudio (Web Audio API) — sons simples gerados por código
+     4) Dados da fase (chão, plataformas, blocos, moedas, inimigos)
+     5) Objetos do jogo (player, inimigos, moedas que sobem)
+     6) Física e colisão (a parte mais importante!)
+     7) Atualização (update) de cada coisa
+     8) Desenho (render) de cada coisa
+     9) Máquina de estados (telas) e loop principal
+   =================================================================== */
+
+
+/* ===================================================================
+   1) CONFIGURAÇÃO E CONSTANTES
+   Aqui ficam os "números mágicos" do jogo num só lugar, fáceis de ajustar.
+   As velocidades estão em "pixels por quadro" considerando 60 quadros/seg.
+   =================================================================== */
+
+const canvas = document.getElementById("jogo");
+const ctx = canvas.getContext("2d");
+
+const LARGURA = canvas.width;    // 900 — largura visível (a "janela" da câmera)
+const ALTURA  = canvas.height;   // 500 — altura visível
+
+const MUNDO_LARGURA = 3600;      // largura total da fase (a câmera rola até aqui)
+const CHAO_TOPO     = 440;       // posição Y do topo do chão principal
+const LIMITE_QUEDA  = 600;       // se o jogador cair abaixo disto, morre (buraco)
+
+// --- Física ---
+const GRAVIDADE      = 0.7;       // o quanto a velocidade vertical aumenta por quadro
+const QUEDA_MAXIMA   = 17;        // velocidade máxima de queda (evita atravessar coisas)
+const ACELERACAO     = 0.7;       // aceleração horizontal ao segurar uma direção
+const VELOCIDADE_MAX = 4.6;       // velocidade máxima de corrida
+const ATRITO         = 0.80;      // freio: multiplica a velocidade quando solta as teclas
+const FORCA_PULO      = 13.2;     // velocidade inicial do pulo (para cima)
+const CORTE_PULO      = 0.45;     // ao soltar o pulo cedo, corta a subida (pulo de altura variável)
+const COYOTE_MAX      = 6;        // quadros de "tolerância" para pular logo após sair da borda
+const BUFFER_PULO     = 6;        // quadros de "memória" do botão de pulo antes de tocar o chão
+const QUIQUE_INIMIGO  = 9.5;      // impulso para cima ao pisar num inimigo
+
+// --- Tamanhos ---
+const TILE = 32;                  // tamanho base de um bloco
+
+// --- Cores do tema (visual original, nada da Nintendo) ---
+const COR = {
+  ceuTopo:   "#3a2f7a",
+  ceuBaixo:  "#8a6fd6",
+  morroLonge:"#5a4aa0",
+  morroPerto:"#6f5ec0",
+  chao:      "#6b4a2b",
+  chaoTopo:  "#3aa856",
+  grama:     "#54d67a",
+  plataforma:"#8a5a32",
+  plataTopo: "#67c66a"
+};
+
+
+/* ===================================================================
+   2) SISTEMA DE ENTRADA (TECLADO)
+   Guardamos quais teclas estão pressionadas em "teclas".
+   "puloBuffer" lembra que o jogador apertou pular há pouco (sensação melhor).
+   =================================================================== */
+
+const teclas = {};                // ex.: teclas["ArrowLeft"] === true enquanto segurando
+let puloApertadoAgora = false;     // virou true no quadro em que pular foi apertado
+let somLigado = true;              // liga/desliga áudio (tecla M)
+
+// Quando uma tecla é pressionada
+window.addEventListener("keydown", (e) => {
+  // Evita que a página role com as setas / espaço
+  if (["ArrowUp","ArrowDown","ArrowLeft","ArrowRight"," ","Spacebar"].includes(e.key)) {
+    e.preventDefault();
+  }
+
+  // Detecta o pulo (várias teclas possíveis). e.repeat evita "auto-repeat".
+  const ehPulo = (e.key === " " || e.key === "ArrowUp" || e.key === "w" || e.key === "W");
+  if (ehPulo && !e.repeat) {
+    puloApertadoAgora = true;
+  }
+
+  // Enter controla as telas (iniciar, reiniciar)
+  if (e.key === "Enter") {
+    tratarEnter();
+  }
+
+  // M liga/desliga o som
+  if (e.key === "m" || e.key === "M") {
+    somLigado = !somLigado;
+  }
+
+  teclas[e.key] = true;
+  garantirAudio();   // o navegador só deixa criar som após uma interação
+});
+
+// Quando a tecla é solta
+window.addEventListener("keyup", (e) => {
+  teclas[e.key] = false;
+});
+
+// Funções de ajuda para saber a intenção do jogador
+function querEsquerda() { return teclas["ArrowLeft"]  || teclas["a"] || teclas["A"]; }
+function querDireita()  { return teclas["ArrowRight"] || teclas["d"] || teclas["D"]; }
+function puloSegurando() {
+  return teclas[" "] || teclas["ArrowUp"] || teclas["w"] || teclas["W"];
+}
+
+
+/* ===================================================================
+   3) ÁUDIO — sons simples gerados pela Web Audio API
+   Não usamos arquivos de música. Cada som é uma pequena onda gerada na hora.
+   =================================================================== */
+
+let audioCtx = null;
+
+// Cria o contexto de áudio na primeira interação do usuário (regra dos navegadores)
+function garantirAudio() {
+  if (!audioCtx) {
+    try {
+      audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    } catch (e) {
+      audioCtx = null; // se não der, o jogo segue sem som
+    }
+  }
+  if (audioCtx && audioCtx.state === "suspended") {
+    audioCtx.resume();
+  }
+}
+
+// Toca um "bip": frequência inicial, duração, tipo de onda, volume e frequência final (deslize)
+function bip(freq, duracao, tipo = "square", volume = 0.15, freqFinal = null) {
+  if (!somLigado || !audioCtx) return;
+  const agora = audioCtx.currentTime;
+  const osc = audioCtx.createOscillator();
+  const ganho = audioCtx.createGain();
+  osc.type = tipo;
+  osc.frequency.setValueAtTime(freq, agora);
+  if (freqFinal !== null) {
+    osc.frequency.exponentialRampToValueAtTime(freqFinal, agora + duracao);
+  }
+  // Envelope simples para o som não estalar
+  ganho.gain.setValueAtTime(volume, agora);
+  ganho.gain.exponentialRampToValueAtTime(0.0001, agora + duracao);
+  osc.connect(ganho).connect(audioCtx.destination);
+  osc.start(agora);
+  osc.stop(agora + duracao);
+}
+
+// Sons específicos do jogo
+const som = {
+  pulo:  () => bip(420, 0.16, "square", 0.14, 720),
+  moeda: () => { bip(900, 0.07, "square", 0.13); setTimeout(() => bip(1250, 0.10, "square", 0.13), 70); },
+  pisao: () => bip(300, 0.12, "square", 0.16, 90),
+  bloco: () => bip(180, 0.10, "square", 0.18, 120),
+  quebra:() => bip(140, 0.14, "sawtooth", 0.16, 60),
+  dano:  () => bip(330, 0.30, "sawtooth", 0.20, 70),
+  vitoria: () => { [523,659,784,1046].forEach((f,i) => setTimeout(() => bip(f,0.18,"square",0.16), i*120)); },
+  gameover:() => { [440,330,262,196].forEach((f,i) => setTimeout(() => bip(f,0.22,"sawtooth",0.18), i*160)); }
+};
+
+
+/* ===================================================================
+   4) DADOS DA FASE
+   A fase é descrita com listas simples de retângulos e pontos.
+   Funções "criar..." devolvem cópias novas a cada reinício do jogo,
+   para que reiniciar não dependa de recarregar a página.
+   =================================================================== */
+
+// --- Chão (com BURACOS entre os segmentos = precipícios) ---
+// Cada segmento é {x, largura}. O topo é sempre CHAO_TOPO.
+const SEGMENTOS_CHAO = [
+  { x: 0,    largura: 700 },   // depois deste vem um buraco (700 → 820)
+  { x: 820,  largura: 680 },   // buraco (1500 → 1620)
+  { x: 1620, largura: 980 },   // buraco (2600 → 2700)
+  { x: 2700, largura: 900 }    // até o fim, onde fica a bandeira
+];
+
+// --- Plataformas flutuantes em alturas variadas {x, y, largura} ---
+const PLATAFORMAS_DEF = [
+  { x: 280,  y: 350, largura: 120 },
+  { x: 470,  y: 270, largura: 110 },
+  { x: 980,  y: 330, largura: 90 },    // encurtada p/ não engolir os blocos em x=1080/1112
+  { x: 1190, y: 250, largura: 120 },
+  { x: 1500, y: 330, largura: 110 },   // ajuda a cruzar o buraco perto de 1500
+  { x: 1980, y: 330, largura: 150 },
+  { x: 2190, y: 250, largura: 120 },
+  { x: 2400, y: 330, largura: 120 },   // afastada p/ não encostar no bloco em x=2364
+  { x: 2760, y: 340, largura: 120 },
+  { x: 3000, y: 280, largura: 130 }
+];
+
+// --- Blocos que reagem a pancada por baixo ---
+// tipo: "moeda" (solta moeda e fica vazio) ou "tijolo" (quebra)
+const BLOCOS_DEF = [
+  { x: 520, y: 300, tipo: "moeda" },
+  { x: 600, y: 300, tipo: "tijolo" },
+  { x: 632, y: 300, tipo: "moeda" },
+  { x: 664, y: 300, tipo: "tijolo" },
+  { x: 1080,y: 300, tipo: "moeda" },
+  { x: 1112,y: 300, tipo: "tijolo" },
+  { x: 2300,y: 300, tipo: "tijolo" },
+  { x: 2332,y: 300, tipo: "moeda" },
+  { x: 2364,y: 300, tipo: "tijolo" },
+  { x: 3060,y: 220, tipo: "moeda" }   // recompensa alta perto do fim
+];
+
+// --- Moedas espalhadas {x, y} (centro da moeda) ---
+const MOEDAS_DEF = [
+  // arco no começo
+  {x:180,y:400},{x:215,y:380},{x:250,y:370},{x:285,y:300},{x:320,y:300},
+  // sobre plataformas
+  {x:500,y:220},{x:535,y:220},
+  {x:1010,y:285},{x:1050,y:285},
+  {x:1220,y:205},{x:1250,y:205},
+  // sobre buracos (recompensa por pular)
+  {x:760,y:360},{x:1560,y:360},{x:2650,y:360},
+  // trecho do meio
+  {x:1850,y:400},{x:2010,y:285},{x:2050,y:285},
+  {x:2220,y:205},{x:2420,y:285},
+  // reta final
+  {x:2820,y:300},{x:2870,y:300},{x:3030,y:235},{x:3260,y:380},{x:3300,y:380}
+];
+
+// --- Inimigos "Bug" que andam {x, min, max} (min/max = limites de patrulha) ---
+const INIMIGOS_DEF = [
+  { x: 520,  min: 60,   max: 660  },
+  { x: 1100, min: 850,  max: 1450 },
+  { x: 1320, min: 850,  max: 1450 },
+  { x: 1800, min: 1660, max: 2540 },
+  { x: 2120, min: 1660, max: 2540 },
+  { x: 2460, min: 1660, max: 2540 },
+  { x: 2950, min: 2740, max: 3360 }
+];
+
+// --- Bandeira (objetivo final) ---
+const BANDEIRA = { x: 3460, base: CHAO_TOPO, topo: 150 };
+
+// Ponto onde o jogador nasce
+const NASCIMENTO = { x: 60, y: CHAO_TOPO - 40 };
+
+
+/* ===================================================================
+   5) OBJETOS DO JOGO (criados/recriados a cada partida)
+   =================================================================== */
+
+let player;          // o robô controlado pelo jogador
+let inimigos;        // array de inimigos
+let plataformas;     // array de retângulos sólidos (chão + plataformas)
+let blocos;          // array de blocos batíveis
+let moedas;          // array de moedas a coletar
+let moedasSubindo;   // moedas que "pulam" do bloco (efeito visual)
+let particulas;      // pedaços de tijolo quebrado (efeito visual)
+
+// Estado geral do jogo
+let pontos, totalMoedas, vidas;
+let camX = 0;        // posição horizontal da câmera
+let estado = "INICIO"; // INICIO | JOGANDO | GAMEOVER | VITORIA
+let tempo = 0;       // contador de quadros (para animações)
+
+// Cria o objeto do jogador "do zero"
+function criarPlayer() {
+  return {
+    x: NASCIMENTO.x, y: NASCIMENTO.y,
+    largura: 28, altura: 40,
+    vx: 0, vy: 0,
+    noChao: false,
+    olhandoDireita: true,
+    coyote: 0,          // contador de tolerância de borda
+    bufferPulo: 0,      // contador de memória do pulo
+    pulando: false,     // está numa subida de pulo? (para o pulo variável)
+    invencivel: 0,      // quadros de invencibilidade após tomar dano
+    ultimoSeguro: { x: NASCIMENTO.x, y: NASCIMENTO.y } // checkpoint suave (último chão pisado)
+  };
+}
+
+// Cria um inimigo a partir da definição
+function criarInimigo(def) {
+  return {
+    x: def.x, y: CHAO_TOPO - 28,
+    largura: 32, altura: 28,
+    vx: -1.2,            // começa andando para a esquerda
+    vy: 0,
+    min: def.min, max: def.max,
+    vivo: true,
+    morrendo: 0          // contador da animação de morte (achatado)
+  };
+}
+
+// Monta TODOS os retângulos sólidos da fase (chão + plataformas)
+function montarPlataformas() {
+  const lista = [];
+  // Chão: cada segmento vira um retângulo grosso (vai até embaixo da tela)
+  for (const s of SEGMENTOS_CHAO) {
+    lista.push({ x: s.x, y: CHAO_TOPO, largura: s.largura, altura: ALTURA - CHAO_TOPO + 80, tipo: "chao" });
+  }
+  // Plataformas flutuantes
+  for (const p of PLATAFORMAS_DEF) {
+    lista.push({ x: p.x, y: p.y, largura: p.largura, altura: 22, tipo: "plataforma" });
+  }
+  return lista;
+}
+
+// (Re)inicia toda a partida sem precisar recarregar a página
+function reiniciarJogo() {
+  player = criarPlayer();
+  inimigos = INIMIGOS_DEF.map(criarInimigo);
+  plataformas = montarPlataformas();
+  // Cada bloco vira um objeto com estado (ativo, usado etc.)
+  blocos = BLOCOS_DEF.map(b => ({
+    x: b.x, y: b.y, largura: TILE, altura: TILE,
+    tipo: b.tipo, ativo: true, usado: false, balanco: 0
+  }));
+  // Cada moeda recebe a propriedade "coletada"
+  moedas = MOEDAS_DEF.map(m => ({ x: m.x, y: m.y, r: 11, coletada: false }));
+  moedasSubindo = [];
+  particulas = [];
+  pontos = 0;
+  totalMoedas = 0;
+  vidas = 3;
+  camX = 0;
+  tempo = 0;
+}
+
+
+/* ===================================================================
+   6) FÍSICA E COLISÃO (o coração do jogo)
+   Usamos colisão por "AABB" (retângulos alinhados aos eixos).
+   Movemos em X, resolvemos; depois em Y, resolvemos. Isso evita travar
+   nos cantos e impede atravessar paredes/chão.
+   =================================================================== */
+
+// Verifica se dois retângulos (a e b) estão se sobrepondo
+function colide(a, b) {
+  return a.x < b.x + b.largura &&
+         a.x + a.largura > b.x &&
+         a.y < b.y + b.altura &&
+         a.y + a.altura > b.y;
+}
+
+// Retorna a lista de TODOS os sólidos atuais (plataformas + blocos ativos)
+function solidos() {
+  const lista = plataformas.slice();          // copia as plataformas
+  for (const bl of blocos) {
+    if (bl.ativo) lista.push(bl);             // blocos quebrados/sumidos não colidem
+  }
+  return lista;
+}
+
+
+/* ===================================================================
+   7) ATUALIZAÇÃO (lógica que roda a cada quadro)
+   =================================================================== */
+
+// ---- Atualiza o jogador: entrada, física, colisão, mortes ----
+function atualizarPlayer() {
+  // (a) MOVIMENTO HORIZONTAL — aceleração + atrito
+  if (querEsquerda() && !querDireita()) {
+    player.vx -= ACELERACAO;
+    player.olhandoDireita = false;
+  } else if (querDireita() && !querEsquerda()) {
+    player.vx += ACELERACAO;
+    player.olhandoDireita = true;
+  } else {
+    player.vx *= ATRITO;                      // sem tecla → desacelera (atrito)
+    if (Math.abs(player.vx) < 0.05) player.vx = 0;
+  }
+  // Limita a velocidade máxima
+  if (player.vx >  VELOCIDADE_MAX) player.vx =  VELOCIDADE_MAX;
+  if (player.vx < -VELOCIDADE_MAX) player.vx = -VELOCIDADE_MAX;
+
+  // (b) PULO com BUFFER e COYOTE TIME (sensação responsiva)
+  // Importante: decrementamos ANTES de rearmar, senão o buffer perderia 1 quadro.
+  if (player.bufferPulo > 0) player.bufferPulo--;
+  if (player.coyote   > 0) player.coyote--;
+  if (puloApertadoAgora) player.bufferPulo = BUFFER_PULO; // guarda o aperto deste quadro
+
+  // Pode pular se está no chão OU saiu da borda há pouquíssimo (coyote)
+  if (player.bufferPulo > 0 && player.coyote > 0) {
+    player.vy = -FORCA_PULO;
+    player.noChao = false;
+    player.pulando = true;
+    player.bufferPulo = 0;
+    player.coyote = 0;
+    som.pulo();
+  }
+
+  // PULO VARIÁVEL: se soltar o botão durante a subida, corta o impulso
+  if (player.pulando && !puloSegurando() && player.vy < 0) {
+    player.vy *= CORTE_PULO;
+    player.pulando = false;
+  }
+  if (player.vy >= 0) player.pulando = false;
+
+  // (c) GRAVIDADE
+  player.vy += GRAVIDADE;
+  if (player.vy > QUEDA_MAXIMA) player.vy = QUEDA_MAXIMA;
+
+  const lista = solidos();
+
+  // (d) MOVE EM X e resolve colisões horizontais
+  player.x += player.vx;
+  for (const s of lista) {
+    if (colide(player, s)) {
+      if (player.vx > 0) {                    // batendo indo para a direita
+        player.x = s.x - player.largura;
+      } else if (player.vx < 0) {             // batendo indo para a esquerda
+        player.x = s.x + s.largura;
+      }
+      player.vx = 0;
+    }
+  }
+
+  // (e) MOVE EM Y e resolve colisões verticais
+  player.noChao = false;
+  player.y += player.vy;
+  let solidoPousado = null;                   // em qual sólido o jogador pousou (para o checkpoint)
+  let blocoBatido = null;                     // qual bloco a cabeça mais acertou (batemos só UM por quadro)
+  let melhorSobreposicao = 0;                 // maior sobreposição horizontal entre os blocos candidatos
+  for (const s of lista) {
+    if (colide(player, s)) {
+      if (player.vy > 0) {                    // caindo: pousa em cima do sólido
+        player.y = s.y - player.altura;
+        player.vy = 0;
+        player.noChao = true;
+        solidoPousado = s;                    // lembra em que sólido pousou
+      } else if (player.vy < 0) {             // subindo: bate a cabeça por baixo
+        player.y = s.y + s.altura;
+        player.vy = 0;
+        // Entre os blocos batíveis que a cabeça encostou, escolhe só o de MAIOR sobreposição.
+        // (Assim, ao bater na junção de dois blocos, apenas um reage — sem pontuar em dobro.)
+        if (s.tipo === "moeda" || s.tipo === "tijolo") {
+          const sobreposicao = Math.min(player.x + player.largura, s.x + s.largura)
+                             - Math.max(player.x, s.x);
+          if (sobreposicao > melhorSobreposicao) {
+            melhorSobreposicao = sobreposicao;
+            blocoBatido = s;
+          }
+        }
+      }
+    }
+  }
+  // Dispara o efeito em UM único bloco (o que a cabeça mais acertou)
+  if (blocoBatido) baterBloco(blocoBatido);
+
+  // Se está no chão, reativa o coyote e guarda um "checkpoint" seguro
+  if (player.noChao) {
+    player.coyote = COYOTE_MAX;
+    // Só guarda como seguro quando pousa em CHÃO DE VERDADE (não em plataforma flutuante
+    // sobre um buraco). Assim, ao cair num precipício, o jogador renasce em local firme.
+    if (solidoPousado && solidoPousado.tipo === "chao") {
+      player.ultimoSeguro = { x: player.x, y: player.y };
+    }
+  }
+
+  // (f) LIMITES DO MUNDO (não sai pela esquerda nem pela direita)
+  if (player.x < 0) { player.x = 0; player.vx = 0; }
+  if (player.x + player.largura > MUNDO_LARGURA) {
+    player.x = MUNDO_LARGURA - player.largura;
+    player.vx = 0;
+  }
+
+  // (g) QUEDA NO BURACO = perde vida
+  if (player.y > LIMITE_QUEDA) {
+    perderVida(true);
+  }
+
+  // (h) Conta a invencibilidade após tomar dano
+  if (player.invencivel > 0) player.invencivel--;
+
+  // (i) COLISÃO COM INIMIGOS
+  for (const ini of inimigos) {
+    if (!ini.vivo || ini.morrendo > 0) continue;
+    if (colide(player, ini)) {
+      // Pisou em cima? Usamos a posição dos PÉS no quadro anterior (player.altura - vy).
+      // Se os pés vinham de cima do inimigo e ele está caindo, conta como pisão —
+      // mesmo numa queda rápida (evita que um pulo veloz seja lido como dano lateral).
+      const pesAntes = player.y + player.altura - player.vy;
+      const caindoEmCima = player.vy > 0 && pesAntes <= ini.y + ini.altura * 0.5;
+      if (caindoEmCima) {
+        ini.morrendo = 18;                    // inicia animação de morte (achatado)
+        ini.vivo = false;
+        player.vy = -QUIQUE_INIMIGO;          // quica para cima
+        player.pulando = true;
+        pontos += 100;
+        som.pisao();
+      } else if (player.invencivel === 0) {
+        // Encostou de lado → toma dano
+        levarDano();
+      }
+    }
+  }
+
+  // Se o jogador morreu neste quadro (dano lateral tirou a última vida),
+  // paramos aqui para não somar pontos/moedas depois do fim da partida.
+  if (estado !== "JOGANDO") return;
+
+  // (j) CHEGOU NA BANDEIRA = vitória
+  const retBandeira = { x: BANDEIRA.x - 6, y: BANDEIRA.topo, largura: 16, altura: BANDEIRA.base - BANDEIRA.topo };
+  if (colide(player, retBandeira)) {
+    vencer();
+  }
+
+  // (k) Coleta de moedas
+  for (const m of moedas) {
+    if (m.coletada) continue;
+    // Trata a moeda como um pequeno retângulo para a colisão
+    const rm = { x: m.x - m.r, y: m.y - m.r, largura: m.r * 2, altura: m.r * 2 };
+    if (colide(player, rm)) {
+      m.coletada = true;
+      totalMoedas++;
+      pontos += 50;
+      som.moeda();
+    }
+  }
+}
+
+// Efeito de bater num bloco por baixo
+function baterBloco(bloco) {
+  if (bloco.usado) { return; }                // bloco de moeda já usado não faz nada
+  bloco.balanco = 8;                          // dá um "soquinho" visual para cima
+
+  if (bloco.tipo === "moeda") {
+    bloco.usado = true;                        // vira bloco vazio
+    // Cria uma moeda que sobe e some, somando ao placar
+    moedasSubindo.push({ x: bloco.x + TILE/2, y: bloco.y, vy: -5.5, vida: 30 });
+    totalMoedas++;
+    pontos += 50;
+    som.moeda();
+  } else if (bloco.tipo === "tijolo") {
+    bloco.ativo = false;                       // quebra: some e deixa de colidir
+    pontos += 30;
+    som.quebra();
+    // Cria 4 estilhaços voando
+    for (let i = 0; i < 4; i++) {
+      particulas.push({
+        x: bloco.x + TILE/2, y: bloco.y + TILE/2,
+        vx: (i < 2 ? -1 : 1) * (1.5 + Math.random()*1.5),
+        vy: -4 - Math.random()*2,
+        vida: 40, cor: "#b5651d"
+      });
+    }
+  }
+}
+
+// Jogador tomou dano por encostar de lado num inimigo
+function levarDano() {
+  som.dano();
+  player.invencivel = 90;                      // ~1,5s piscando sem tomar dano de novo
+  // Empurrão para trás e para cima
+  player.vy = -7;
+  player.vx = player.olhandoDireita ? -5 : 5;
+  perderVida(false);
+}
+
+// Perde uma vida. "queda" = true quando morreu por cair no buraco.
+function perderVida(queda) {
+  vidas--;
+  if (vidas <= 0) {
+    estado = "GAMEOVER";
+    som.gameover();
+    return;
+  }
+  if (queda) {
+    // Renasce no último ponto seguro pisado, parado
+    som.dano();
+    player.x = player.ultimoSeguro.x;
+    player.y = player.ultimoSeguro.y - 4;
+    player.vx = 0;
+    player.vy = 0;
+    player.invencivel = 90;
+  }
+}
+
+// ---- Atualiza os inimigos: andar, gravidade, virar nas bordas ----
+function atualizarInimigos() {
+  const lista = solidos();
+  for (const ini of inimigos) {
+    // Animação de morte (achatado) e depois remove da tela
+    if (ini.morrendo > 0) {
+      ini.morrendo--;
+      continue;
+    }
+    if (!ini.vivo) continue;
+
+    // Gravidade
+    ini.vy += GRAVIDADE;
+    if (ini.vy > QUEDA_MAXIMA) ini.vy = QUEDA_MAXIMA;
+
+    // Move em X
+    ini.x += ini.vx;
+
+    // Vira ao chegar nos limites de patrulha
+    if (ini.x < ini.min) { ini.x = ini.min; ini.vx = Math.abs(ini.vx); }
+    if (ini.x + ini.largura > ini.max) { ini.x = ini.max - ini.largura; ini.vx = -Math.abs(ini.vx); }
+
+    // Colisão horizontal com sólidos (vira ao bater numa parede)
+    for (const s of lista) {
+      if (colide(ini, s)) {
+        if (ini.vx > 0) ini.x = s.x - ini.largura;
+        else if (ini.vx < 0) ini.x = s.x + s.largura;
+        ini.vx = -ini.vx;
+      }
+    }
+
+    // Move em Y e resolve (pousa no chão)
+    ini.y += ini.vy;
+    let noChao = false;
+    for (const s of lista) {
+      if (colide(ini, s)) {
+        if (ini.vy > 0) { ini.y = s.y - ini.altura; ini.vy = 0; noChao = true; }
+        else if (ini.vy < 0) { ini.y = s.y + s.altura; ini.vy = 0; }
+      }
+    }
+
+    // Detecção de beirada: se NÃO houver chão logo à frente, vira (evita cair no buraco)
+    if (noChao) {
+      const pe = ini.vx > 0 ? ini.x + ini.largura + 2 : ini.x - 2; // ponto logo à frente
+      const sonda = { x: pe, y: ini.y + ini.altura + 2, largura: 2, altura: 4 };
+      let temChao = false;
+      for (const s of lista) {
+        if (colide(sonda, s)) { temChao = true; break; }
+      }
+      if (!temChao) ini.vx = -ini.vx;          // sem chão à frente → vira
+    }
+
+    // Se cair num buraco mesmo assim, some
+    if (ini.y > LIMITE_QUEDA) ini.vivo = false;
+  }
+}
+
+// ---- Atualiza efeitos visuais (moedas que sobem, balanço dos blocos, partículas) ----
+function atualizarEfeitos() {
+  // Moedas que saltam dos blocos
+  for (const ms of moedasSubindo) {
+    ms.y += ms.vy;
+    ms.vy += 0.4;
+    ms.vida--;
+  }
+  moedasSubindo = moedasSubindo.filter(ms => ms.vida > 0);
+
+  // "Soquinho" dos blocos volta ao normal
+  for (const bl of blocos) {
+    if (bl.balanco > 0) bl.balanco -= 1;
+  }
+
+  // Partículas (estilhaços) com gravidade
+  for (const p of particulas) {
+    p.x += p.vx;
+    p.y += p.vy;
+    p.vy += 0.3;
+    p.vida--;
+  }
+  particulas = particulas.filter(p => p.vida > 0);
+}
+
+// ---- Atualiza a câmera para seguir o jogador horizontalmente ----
+function atualizarCamera() {
+  // A câmera tenta deixar o jogador no centro da tela...
+  let alvo = player.x + player.largura / 2 - LARGURA / 2;
+  // ...mas sem sair dos limites do mundo
+  if (alvo < 0) alvo = 0;
+  if (alvo > MUNDO_LARGURA - LARGURA) alvo = MUNDO_LARGURA - LARGURA;
+  // Suaviza um pouco o movimento da câmera
+  camX += (alvo - camX) * 0.12;
+}
+
+// Dispara a vitória
+function vencer() {
+  if (estado !== "JOGANDO") return;
+  estado = "VITORIA";
+  pontos += 1000 + vidas * 200;                // bônus por terminar e por vidas restantes
+  som.vitoria();
+}
+
+
+/* ===================================================================
+   8) DESENHO (render) — tudo que aparece na tela
+   Tudo é desenhado deslocado por -camX para criar a rolagem lateral.
+   =================================================================== */
+
+// Fundo com céu em degradê, morros (parallax) e nuvens
+function desenharFundo() {
+  // Céu
+  const grad = ctx.createLinearGradient(0, 0, 0, ALTURA);
+  grad.addColorStop(0, COR.ceuTopo);
+  grad.addColorStop(1, COR.ceuBaixo);
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, LARGURA, ALTURA);
+
+  // Morros distantes (movem devagar = parallax)
+  desenharMorros(camX * 0.3, COR.morroLonge, 120, 320);
+  desenharMorros(camX * 0.5 + 200, COR.morroPerto, 90, 380);
+
+  // Nuvens (movem ainda mais devagar)
+  ctx.fillStyle = "rgba(255,255,255,0.85)";
+  for (let i = 0; i < 6; i++) {
+    const cx = ((i * 360) - camX * 0.2) % (MUNDO_LARGURA);
+    const x = ((cx % LARGURA) + LARGURA) % LARGURA; // mantém na tela em loop
+    desenharNuvem(x, 70 + (i % 3) * 30);
+  }
+}
+
+function desenharMorros(desloc, cor, alturaMorro, base) {
+  ctx.fillStyle = cor;
+  const espac = 300;
+  const inicio = -((desloc) % espac) - espac;
+  for (let x = inicio; x < LARGURA + espac; x += espac) {
+    ctx.beginPath();
+    ctx.moveTo(x, base);
+    ctx.quadraticCurveTo(x + espac / 2, base - alturaMorro, x + espac, base);
+    ctx.closePath();
+    ctx.fill();
+  }
+}
+
+function desenharNuvem(x, y) {
+  ctx.beginPath();
+  ctx.arc(x, y, 18, 0, Math.PI * 2);
+  ctx.arc(x + 22, y + 6, 22, 0, Math.PI * 2);
+  ctx.arc(x + 48, y, 16, 0, Math.PI * 2);
+  ctx.fill();
+}
+
+// Desenha o chão e as plataformas
+function desenharPlataformas() {
+  for (const p of plataformas) {
+    const x = p.x - camX;
+    if (x + p.largura < 0 || x > LARGURA) continue; // fora da tela: pula (otimização)
+
+    if (p.tipo === "chao") {
+      // Terra
+      ctx.fillStyle = COR.chao;
+      ctx.fillRect(x, p.y, p.largura, p.altura);
+      // Grama no topo
+      ctx.fillStyle = COR.grama;
+      ctx.fillRect(x, p.y, p.largura, 12);
+      // Detalhe de "tijolinhos" na terra
+      ctx.strokeStyle = "rgba(0,0,0,0.15)";
+      ctx.lineWidth = 1;
+      for (let bx = 0; bx < p.largura; bx += 32) {
+        ctx.strokeRect(x + bx, p.y + 12, 32, 32);
+      }
+    } else {
+      // Plataforma flutuante de madeira
+      ctx.fillStyle = COR.plataforma;
+      ctx.fillRect(x, p.y, p.largura, p.altura);
+      ctx.fillStyle = COR.plataTopo;
+      ctx.fillRect(x, p.y, p.largura, 6);
+    }
+  }
+}
+
+// Desenha os blocos (de moeda "?" e de tijolo)
+function desenharBlocos() {
+  for (const bl of blocos) {
+    if (!bl.ativo) continue;
+    const x = bl.x - camX;
+    const y = bl.y - bl.balanco;               // o "soquinho" desloca para cima
+    if (x + bl.largura < 0 || x > LARGURA) continue;
+
+    if (bl.tipo === "moeda") {
+      if (bl.usado) {
+        // Bloco já usado: cinza
+        ctx.fillStyle = "#7a7a7a";
+        ctx.fillRect(x, y, TILE, TILE);
+        ctx.strokeStyle = "#555";
+        ctx.strokeRect(x + 0.5, y + 0.5, TILE - 1, TILE - 1);
+      } else {
+        // Bloco de interrogação dourado pulsante
+        const brilho = 0.6 + 0.4 * Math.sin(tempo * 0.1);
+        ctx.fillStyle = "#e8a92e";
+        ctx.fillRect(x, y, TILE, TILE);
+        ctx.fillStyle = `rgba(255,255,170,${brilho})`;
+        ctx.fillRect(x + 3, y + 3, TILE - 6, TILE - 6);
+        // O "?"
+        ctx.fillStyle = "#7a4a10";
+        ctx.font = "bold 20px Arial";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText("?", x + TILE/2, y + TILE/2 + 1);
+      }
+    } else {
+      // Tijolo
+      ctx.fillStyle = "#b5651d";
+      ctx.fillRect(x, y, TILE, TILE);
+      ctx.strokeStyle = "rgba(0,0,0,0.25)";
+      ctx.lineWidth = 1;
+      // linhas dos tijolos
+      ctx.beginPath();
+      ctx.moveTo(x, y + TILE/2); ctx.lineTo(x + TILE, y + TILE/2);
+      ctx.moveTo(x + TILE/2, y); ctx.lineTo(x + TILE/2, y + TILE/2);
+      ctx.moveTo(x + TILE/4, y + TILE/2); ctx.lineTo(x + TILE/4, y + TILE);
+      ctx.moveTo(x + 3*TILE/4, y + TILE/2); ctx.lineTo(x + 3*TILE/4, y + TILE);
+      ctx.stroke();
+    }
+  }
+}
+
+// Desenha uma moeda dourada girando (efeito por escala horizontal)
+function desenharMoeda(cx, cy, r) {
+  const escala = Math.abs(Math.sin(tempo * 0.08));   // 0..1 simula a moeda girando
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.scale(0.4 + 0.6 * escala, 1);                  // achata na horizontal
+  ctx.fillStyle = "#ffd34d";
+  ctx.beginPath();
+  ctx.arc(0, 0, r, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = "#e0a81e";
+  ctx.beginPath();
+  ctx.arc(0, 0, r * 0.6, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+}
+
+function desenharMoedas() {
+  for (const m of moedas) {
+    if (m.coletada) continue;
+    const x = m.x - camX;
+    if (x + m.r < 0 || x - m.r > LARGURA) continue;
+    desenharMoeda(x, m.y, m.r);
+  }
+  // Moedas que saltam dos blocos
+  for (const ms of moedasSubindo) {
+    desenharMoeda(ms.x - camX, ms.y, 10);
+  }
+}
+
+// Desenha um inimigo "Bug" (criatura roxa com olhos e perninhas)
+function desenharInimigo(ini) {
+  const x = ini.x - camX;
+  const y = ini.y;
+  if (x + ini.largura < 0 || x > LARGURA) return;
+
+  if (ini.morrendo > 0) {
+    // Achatado ao morrer
+    ctx.fillStyle = "#7a3b8c";
+    ctx.fillRect(x, y + ini.altura - 8, ini.largura, 8);
+    return;
+  }
+
+  const passo = Math.sin(tempo * 0.2) * 2;   // animação das pernas
+  // Corpo
+  ctx.fillStyle = "#9b3fb0";
+  ctx.beginPath();
+  ctx.moveTo(x + 2, y + ini.altura);
+  ctx.lineTo(x + 2, y + 10);
+  ctx.quadraticCurveTo(x + ini.largura/2, y - 6, x + ini.largura - 2, y + 10);
+  ctx.lineTo(x + ini.largura - 2, y + ini.altura);
+  ctx.closePath();
+  ctx.fill();
+  // Pernas
+  ctx.fillStyle = "#5a2468";
+  ctx.fillRect(x + 4, y + ini.altura - 4 + passo, 6, 6);
+  ctx.fillRect(x + ini.largura - 10, y + ini.altura - 4 - passo, 6, 6);
+  // Olhos (brancos com pupila)
+  ctx.fillStyle = "#fff";
+  ctx.beginPath(); ctx.arc(x + 11, y + 12, 5, 0, Math.PI*2); ctx.fill();
+  ctx.beginPath(); ctx.arc(x + 21, y + 12, 5, 0, Math.PI*2); ctx.fill();
+  ctx.fillStyle = "#111";
+  const dir = ini.vx < 0 ? -1.5 : 1.5;        // pupila olha para onde anda
+  ctx.beginPath(); ctx.arc(x + 11 + dir, y + 12, 2.2, 0, Math.PI*2); ctx.fill();
+  ctx.beginPath(); ctx.arc(x + 21 + dir, y + 12, 2.2, 0, Math.PI*2); ctx.fill();
+  // Sobrancelhas "bravas"
+  ctx.strokeStyle = "#3a1444";
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(x + 6, y + 6);  ctx.lineTo(x + 14, y + 9);
+  ctx.moveTo(x + 26, y + 6); ctx.lineTo(x + 18, y + 9);
+  ctx.stroke();
+}
+
+function desenharInimigos() {
+  for (const ini of inimigos) {
+    if (!ini.vivo && ini.morrendo <= 0) continue;
+    desenharInimigo(ini);
+  }
+}
+
+// Desenha o herói robô (personagem ORIGINAL, feito só com formas)
+function desenharPlayer() {
+  // Pisca quando está invencível (após dano)
+  if (player.invencivel > 0 && Math.floor(tempo / 4) % 2 === 0) return;
+
+  const x = player.x - camX;
+  const y = player.y;
+  const L = player.largura, A = player.altura;
+  const olhaDir = player.olhandoDireita ? 1 : -1;
+
+  ctx.save();
+
+  // Pernas/esteira (animadas quando anda)
+  const andando = Math.abs(player.vx) > 0.5 && player.noChao;
+  const passo = andando ? Math.sin(tempo * 0.4) * 2 : 0;
+  ctx.fillStyle = "#3a4a6a";
+  ctx.fillRect(x + 3,     y + A - 8 + passo, 8, 8);
+  ctx.fillRect(x + L - 11, y + A - 8 - passo, 8, 8);
+
+  // Corpo (metálico azul-esverdeado)
+  ctx.fillStyle = "#2fb6c4";
+  roundRect(x + 2, y + 8, L - 4, A - 16, 5);
+  ctx.fill();
+  // Brilho no corpo
+  ctx.fillStyle = "rgba(255,255,255,0.25)";
+  roundRect(x + 5, y + 11, 6, A - 22, 3);
+  ctx.fill();
+  // Painel central com luz
+  const luz = 0.5 + 0.5 * Math.sin(tempo * 0.15);
+  ctx.fillStyle = `rgba(255,210,90,${0.5 + 0.5*luz})`;
+  ctx.beginPath();
+  ctx.arc(x + L/2, y + A/2 + 2, 4, 0, Math.PI*2);
+  ctx.fill();
+
+  // Cabeça
+  ctx.fillStyle = "#34c7d6";
+  roundRect(x + 5, y - 2, L - 10, 14, 4);
+  ctx.fill();
+  // Visor dos olhos
+  ctx.fillStyle = "#11202b";
+  roundRect(x + 7, y + 1, L - 14, 8, 3);
+  ctx.fill();
+  // Olho que brilha, olhando para a direção do movimento
+  ctx.fillStyle = "#7dffd0";
+  const ox = x + L/2 + olhaDir * 3;
+  ctx.beginPath();
+  ctx.arc(ox, y + 5, 2.6, 0, Math.PI*2);
+  ctx.fill();
+
+  // Antena com luzinha
+  ctx.strokeStyle = "#1f8a96";
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(x + L/2, y - 2);
+  ctx.lineTo(x + L/2, y - 9);
+  ctx.stroke();
+  ctx.fillStyle = "#ff5a7a";
+  ctx.beginPath();
+  ctx.arc(x + L/2, y - 11, 3, 0, Math.PI*2);
+  ctx.fill();
+
+  ctx.restore();
+}
+
+// Função utilitária: desenha um retângulo de cantos arredondados (caminho)
+function roundRect(x, y, w, h, r) {
+  r = Math.min(r, w/2, h/2);
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y,     x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x,     y + h, r);
+  ctx.arcTo(x,     y + h, x,     y,     r);
+  ctx.arcTo(x,     y,     x + w, y,     r);
+  ctx.closePath();
+}
+
+// Desenha as partículas (estilhaços de tijolo)
+function desenharParticulas() {
+  for (const p of particulas) {
+    ctx.fillStyle = p.cor;
+    ctx.fillRect(p.x - camX - 3, p.y - 3, 6, 6);
+  }
+}
+
+// Desenha a bandeira / portão de chegada
+function desenharBandeira() {
+  const x = BANDEIRA.x - camX;
+  if (x < -60 || x > LARGURA + 60) return;
+
+  // Mastro
+  ctx.fillStyle = "#cfd6e6";
+  ctx.fillRect(x - 3, BANDEIRA.topo, 6, BANDEIRA.base - BANDEIRA.topo);
+  // Bola no topo
+  ctx.fillStyle = "#ffd34d";
+  ctx.beginPath();
+  ctx.arc(x, BANDEIRA.topo, 8, 0, Math.PI*2);
+  ctx.fill();
+  // Bandeira tremulando
+  const tremor = Math.sin(tempo * 0.15) * 6;
+  ctx.fillStyle = "#ff5a7a";
+  ctx.beginPath();
+  ctx.moveTo(x + 3, BANDEIRA.topo + 6);
+  ctx.lineTo(x + 46 + tremor, BANDEIRA.topo + 18);
+  ctx.lineTo(x + 3, BANDEIRA.topo + 32);
+  ctx.closePath();
+  ctx.fill();
+  // Base/pedestal
+  ctx.fillStyle = "#3aa856";
+  ctx.fillRect(x - 22, BANDEIRA.base - 10, 44, 10);
+}
+
+// Desenha o HUD (placar, moedas e vidas) fixo no topo
+function desenharHUD() {
+  // Faixa semitransparente
+  ctx.fillStyle = "rgba(0,0,0,0.35)";
+  ctx.fillRect(0, 0, LARGURA, 40);
+
+  ctx.textAlign = "left";
+  ctx.textBaseline = "middle";
+  ctx.font = "bold 18px Arial";
+
+  // Pontos
+  ctx.fillStyle = "#fff";
+  ctx.fillText("PONTOS: " + pontos, 16, 21);
+
+  // Moedas (desenha uma moedinha + número)
+  desenharMoeda(380, 20, 9);
+  ctx.fillStyle = "#ffd34d";
+  ctx.fillText("× " + totalMoedas, 396, 21);
+
+  // Vidas (desenha cabecinhas de robô + número)
+  ctx.fillStyle = "#fff";
+  ctx.textAlign = "right";
+  ctx.fillText("VIDAS: " + vidas, LARGURA - 16, 21);
+  for (let i = 0; i < Math.max(0, vidas); i++) {
+    desenharIconeVida(LARGURA - 120 - i * 26, 12);
+  }
+
+  // Indicador de som
+  ctx.textAlign = "right";
+  ctx.font = "12px Arial";
+  ctx.fillStyle = "#b3a9d9";
+  ctx.fillText(somLigado ? "♪ som: M" : "som mudo: M", LARGURA - 16, 36);
+}
+
+// Ícone de vida (mini robô)
+function desenharIconeVida(x, y) {
+  ctx.fillStyle = "#34c7d6";
+  roundRect(x, y, 16, 14, 3);
+  ctx.fill();
+  ctx.fillStyle = "#11202b";
+  roundRect(x + 2, y + 3, 12, 6, 2);
+  ctx.fill();
+  ctx.fillStyle = "#7dffd0";
+  ctx.beginPath();
+  ctx.arc(x + 8, y + 6, 2, 0, Math.PI*2);
+  ctx.fill();
+}
+
+
+/* ===================================================================
+   9) TELAS (estados do jogo) E LOOP PRINCIPAL
+   =================================================================== */
+
+// O que acontece ao apertar ENTER, dependendo da tela atual
+function tratarEnter() {
+  garantirAudio();
+  if (estado === "INICIO" || estado === "GAMEOVER" || estado === "VITORIA") {
+    reiniciarJogo();
+    estado = "JOGANDO";
+  }
+}
+
+// Caixa de texto centralizada com fundo (usada nas telas)
+function desenharPainelCentral(linhas) {
+  ctx.fillStyle = "rgba(0,0,0,0.6)";
+  ctx.fillRect(0, 0, LARGURA, ALTURA);
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  let y = ALTURA/2 - (linhas.length - 1) * 22;
+  for (const l of linhas) {
+    ctx.font = l.fonte || "20px Arial";
+    ctx.fillStyle = l.cor || "#fff";
+    ctx.fillText(l.txt, LARGURA/2, y);
+    y += l.espaco || 44;
+  }
+}
+
+// Tela inicial
+function desenharTelaInicio() {
+  desenharFundo();
+  // Mostra o herói grande como "logo"
+  ctx.save();
+  // desenha um robô estático no centro alto
+  const px = LARGURA/2 - 14, py = 120;
+  // (reaproveita o desenho do player movendo a "câmera" para 0 temporariamente)
+  const guardaCam = camX, guardaPlayer = player;
+  camX = 0;
+  player = { x: px, y: py, largura: 28, altura: 40, vx: 0, noChao: false, olhandoDireita: true, invencivel: 0 };
+  desenharPlayer();
+  player = guardaPlayer; camX = guardaCam;
+  ctx.restore();
+
+  desenharPainelCentral([
+    { txt: "ROBÔ AVENTURA", fonte: "bold 40px Arial", cor: "#7ee3ff", espaco: 56 },
+    { txt: "Leve o robô até a bandeira no fim da fase!", fonte: "18px Arial", cor: "#fff", espaco: 40 },
+    { txt: "Pule sobre os Bugs, pegue moedas e desvie dos buracos.", fonte: "16px Arial", cor: "#d8d0f0", espaco: 50 },
+    { txt: "▶ Pressione ENTER para começar", fonte: "bold 22px Arial", cor: "#ffd34d", espaco: 40 },
+  ]);
+}
+
+// Tela de game over
+function desenharTelaGameOver() {
+  desenharPainelCentral([
+    { txt: "FIM DE JOGO", fonte: "bold 44px Arial", cor: "#ff5a7a", espaco: 56 },
+    { txt: "Pontuação final: " + pontos, fonte: "22px Arial", cor: "#fff", espaco: 36 },
+    { txt: "Moedas: " + totalMoedas, fonte: "18px Arial", cor: "#ffd34d", espaco: 50 },
+    { txt: "Pressione ENTER para tentar de novo", fonte: "bold 20px Arial", cor: "#7ee3ff", espaco: 40 },
+  ]);
+}
+
+// Tela de vitória
+function desenharTelaVitoria() {
+  desenharPainelCentral([
+    { txt: "★ VOCÊ VENCEU! ★", fonte: "bold 44px Arial", cor: "#54d67a", espaco: 56 },
+    { txt: "Pontuação final: " + pontos, fonte: "24px Arial", cor: "#fff", espaco: 36 },
+    { txt: "Moedas coletadas: " + totalMoedas + "  •  Vidas restantes: " + vidas, fonte: "18px Arial", cor: "#ffd34d", espaco: 50 },
+    { txt: "Pressione ENTER para jogar de novo", fonte: "bold 20px Arial", cor: "#7ee3ff", espaco: 40 },
+  ]);
+}
+
+// Desenha TUDO da fase (usado em JOGANDO, GAMEOVER e VITORIA)
+function desenharCena() {
+  desenharFundo();
+  desenharPlataformas();
+  desenharBlocos();
+  desenharBandeira();
+  desenharMoedas();
+  desenharParticulas();
+  desenharInimigos();
+  desenharPlayer();
+  desenharHUD();
+}
+
+// --- A LÓGICA por quadro (só roda quando está JOGANDO) ---
+function atualizar() {
+  if (estado !== "JOGANDO") return;
+  atualizarPlayer();
+  atualizarInimigos();
+  atualizarEfeitos();
+  atualizarCamera();
+}
+
+// --- O DESENHO por quadro (escolhe a tela conforme o estado) ---
+function desenhar() {
+  ctx.clearRect(0, 0, LARGURA, ALTURA);
+  if (estado === "INICIO") {
+    desenharTelaInicio();
+  } else if (estado === "JOGANDO") {
+    desenharCena();
+  } else if (estado === "GAMEOVER") {
+    desenharCena();           // mostra a cena congelada por baixo...
+    desenharTelaGameOver();   // ...e o painel por cima
+  } else if (estado === "VITORIA") {
+    desenharCena();
+    desenharTelaVitoria();
+  }
+}
+
+/* ----- LOOP PRINCIPAL com passo de tempo fixo (60 FPS estáveis) -----
+   Usamos um "acumulador": somamos o tempo real passado e rodamos a física
+   em passos fixos de 1/60s. Isso deixa o jogo suave e igual em qualquer
+   monitor (60Hz, 120Hz, 144Hz...), sem a física acelerar ou travar. */
+const PASSO = 1000 / 60;        // duração de um quadro lógico em ms
+let ultimoTempo = 0;
+let acumulado = 0;
+
+function loop(agora) {
+  if (!ultimoTempo) ultimoTempo = agora;
+  let delta = agora - ultimoTempo;
+  ultimoTempo = agora;
+
+  // Evita "explosão" se a aba ficou em segundo plano (delta gigante)
+  if (delta > 250) delta = 250;
+  acumulado += delta;
+
+  // Roda quantos passos fixos couberem no tempo acumulado
+  while (acumulado >= PASSO) {
+    tempo++;                 // conta quadros (animações)
+    atualizar();             // lógica do jogo
+    puloApertadoAgora = false; // o "apertou pular agora" só vale 1 passo
+    acumulado -= PASSO;
+  }
+
+  desenhar();                // desenha o estado atual
+  requestAnimationFrame(loop);
+}
+
+// Começa tudo
+reiniciarJogo();             // monta a fase
+estado = "INICIO";           // mas mostra a tela inicial primeiro
+requestAnimationFrame(loop); // liga o loop
+</script>
+</body>
+</html>

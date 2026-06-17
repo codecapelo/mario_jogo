@@ -1,0 +1,5 @@
+# Arquivos do sistema (macOS)
+.DS_Store
+
+# Configuração local do preview do Claude Code (não faz parte do jogo)
+.claude/
